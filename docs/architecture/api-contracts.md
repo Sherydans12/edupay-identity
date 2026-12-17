@@ -336,3 +336,13 @@ Events are integration signals, not authorization proof. Consumers validate the 
 | Expired/consumed invitation or activation challenge |     410 | `ACTIVATION_EXPIRED`            |
 | Brute-force or abuse throttle                       |     429 | `RATE_LIMITED`                  |
 | Duplicate idempotency key with conflicting payload  |     409 | `IDEMPOTENCY_CONFLICT`          |
+
+## Proposed contract extension — Panel de Dirección (ADR-0013, Propuesto)
+
+> **Status:** Propuesto (2026-12-17). Not yet implemented; governs review prior to the implementation cut. See [ADR-0013](../decisions/ADR-0013-directivo-role-and-multi-audience.md).
+
+- **Tenant role `DIRECTIVO`:** new tenant-scoped, read-only role in `RoleCode` for director and sostenedor. It carries no implicit capabilities in Identity. Proposed to be included in `MANAGED_ROLES` (managed solely by `TENANT_ADMIN` of the same tenant via the existing membership lifecycle endpoints).
+- **DIE exclusion:** `POST /internal/v1/tenant-memberships/resolve-eligible-personnel` continues to accept only `STAFF`, `TEACHER`, or `TENANT_ADMIN` (without `STUDENT` or `GUARDIAN`). A `DIRECTIVO`-only membership receives the same non-enumerating `IDENTITY_LINK_NOT_VERIFIED` response.
+- **Multi-audience access JWT (`aud`):** `JWT_AUDIENCE` will accept a comma-separated list of distinct, non-empty audiences without wildcards (e.g., `edupay-academico-api,edupay-bl-executive-api`). A single value is emitted as a JSON string; two or more values are emitted as a JSON string array (RFC 7519 §4.1.3). Consumers validate their own expected audience via `GET /.well-known/jwks.json`.
+- **Trusted browser origin:** the exact origin of `edupay-direccion` (e.g., `https://direccion.edupay.baselogic.cl`) is added to `IDENTITY_TRUSTED_WEB_ORIGINS`, reusing the ADR-0009 browser-client contract (access token in memory, `__Host-` `HttpOnly` refresh cookie, exact `Origin` validation).
+- **Active school switching:** users with multiple memberships switch one active school at a time via the existing `POST /api/v1/auth/sessions/current-context` endpoint.

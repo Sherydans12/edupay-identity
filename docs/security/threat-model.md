@@ -25,6 +25,7 @@ Accepted: 2026-08-08
 5. Identity management caller to membership administration.
 6. Identity to the existing EduPay administrative login, which remains a separate trust domain.
 7. EduPay Académico backend to Identity's restricted internal verification routes.
+8. *(Propuesto — [ADR-0013](../decisions/ADR-0013-directivo-role-and-multi-audience.md))* Browser/BFF of `edupay-direccion` to Identity API (refresh cookie + exact `Origin`), and BL-002 read-only executive namespace (`/api/integrations/executive/v1/*`) validating Identity access JWTs via public JWKS. BL-002 local administrative auth remains a separate trust domain (boundary 6).
 
 ## Threats and mitigations
 
@@ -53,6 +54,9 @@ Accepted: 2026-08-08
 | Denial of service | Authentication unavailable | Request/body limits, bounded queries, rate limits, queue backpressure, circuit breakers, health endpoints | Load/limit tests |
 | Clock/key configuration error | Invalid or overlong sessions | UTC storage, bounded clock skew, key overlap, operational alerts, time-boundary tests | Time-skew and rotation tests |
 | Data retention/privacy failure | Regulatory or trust impact | Minimize profile data, retention/deletion policy, coarse device/IP metadata, no academic data in Identity | Privacy review |
+| *(Propuesto — ADR-0013)* Multi-audience token replay into BL-002 | Unauthorized reads or unintended writes in BL-002 | Distinct executive audience, dedicated read-only namespace (`/api/integrations/executive/v1/*`), strict role check (`DIRECTIVO`/`TENANT_ADMIN`), `TenantCanonicalMapping` + `Tenant.isActive` fail-closed, local admin auth untouched | BL-002 ADR-0031 & Identity ADR-0013 negative tests |
+| *(Propuesto — ADR-0013)* `DIRECTIVO` privilege escalation or DIE access | Unauthorized writes or sensitive DIE exposure | No implicit capabilities in Identity, `DIRECTIVO` excluded from `resolve-eligible-personnel`, `TENANT_ADMIN`-only management in `MANAGED_ROLES`, session revocation on role change, read-only capability in Académico | Identity & Académico negative authorization tests |
+| *(Propuesto — ADR-0013)* Untrusted origin / CSRF from executive panel | Session hijack or unauthorized refresh | Exact origin allowlist in `IDENTITY_TRUSTED_WEB_ORIGINS`, `Origin` check independent of CORS, `__Host-` `HttpOnly` `Secure` `SameSite=Lax` cookie, BL-002 CORS kept closed | Browser origin/cookie tests |
 
 ## Required operational controls
 
