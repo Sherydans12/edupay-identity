@@ -31,6 +31,7 @@
     "keys:generate:dev": "node scripts/generate-development-keys.mjs",
     "contract:verify:jwks": "node scripts/verify-academico-jwks-contract.mjs",
     "verify:provisioning-upgrade": "node scripts/verify-provisioning-idempotency-upgrade.mjs",
+    "verify:fresh-migrations": "node scripts/verify-fresh-migrations.mjs",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
     "prisma:migrate:deploy": "prisma migrate deploy",
