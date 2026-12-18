@@ -140,3 +140,13 @@ Todas las decisiones de alcance de `ADR-0013` quedaron cerradas y aceptadas el *
 - `DIRECTIVO` entra en `MANAGED_ROLES` (gestionado exclusivamente por `TENANT_ADMIN` del mismo tenant).
 - Audiencias definitivas: `edupay-academico-api` (primaria) y `edupay-bl-executive-api`; verificación interna en Identity exige la audiencia primaria.
 - Origen productivo del panel: `https://direccion.edupay.baselogic.cl` (DNS y Coolify en un corte de publicación posterior, con autorización aparte).
+
+## Registro de implementación (2026-12-18)
+
+Implementado en la rama `codex/panel-direccion-identity` (sin merge, publicación ni despliegue). Precisiones respecto del texto del ADR:
+
+- La migración se llama `20261218000000_add_directivo_role` y contiene solo `ALTER TYPE "RoleCode" ADD VALUE IF NOT EXISTS 'DIRECTIVO';`.
+- La exclusión DIE queda como allowlist explícita (`DIE_ELIGIBLE_ROLES`: `STAFF`, `TEACHER`, `TENANT_ADMIN`); el comportamiento no cambia, solo deja de depender de una comparación implícita.
+- Además de vacíos, comodines y duplicados, el parser de `JWT_AUDIENCE` rechaza espacios dentro de un valor. El valor validado se expone internamente como `string[]`; el `aud` firmado con una sola audiencia sigue siendo `string`.
+- `scripts/verify-provisioning-idempotency-upgrade.mjs` se actualizó en lugar de crear un script 4 → 5 aparte: por defecto parte del ledger productivo de 4 migraciones (`UPGRADE_BASELINE_MIGRATIONS=3` conserva la ruta antigua) y comprueba que un segundo `migrate deploy` no cambia nada. Se agregó `scripts/verify-fresh-migrations.mjs` para la instalación fresca.
+- `EduPayAcademico/scripts/verify-die-migration-runners.ps1` pertenece a otro repositorio y no se modificó: sigue siendo evidencia histórica del release DIE (4 migraciones, `4|1`).

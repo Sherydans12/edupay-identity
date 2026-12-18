@@ -14,6 +14,8 @@ EduPay Académico validates Identity access tokens through the public JWKS endpo
 
 Required smoke-check variables are `IDENTITY_BASE_URL`, `IDENTITY_ACCESS_TOKEN`, `IDENTITY_EXPECTED_ISSUER`, and `IDENTITY_EXPECTED_AUDIENCE`.
 
+When Identity runs with several audiences (`JWT_AUDIENCE=<primary>,<secondary>`, ADR-0013), each consumer sets `IDENTITY_EXPECTED_AUDIENCE` to its own audience: Académico uses the primary `edupay-academico-api`; the BL-002 executive namespace uses `edupay-bl-executive-api`. A single-audience deployment is unchanged.
+
 The repository integration scenario in `test/authentication.integration-spec.ts` is the executable fixture for this path. It generates an ephemeral Identity-only private key, publishes only its public JWK, obtains a real login token through the API, and validates that token as an external JWKS consumer would. This is a real asymmetric-token contract test, not a fake authentication mode.
 
 Académico must continue to apply its own academic resource policies after JWT validation. The Identity `roles` claim grants only tenant membership roles.
@@ -22,7 +24,9 @@ Académico must continue to apply its own academic resource policies after JWT v
 
 Configure the local frontend origin explicitly in `IDENTITY_TRUSTED_WEB_ORIGINS`. For HTTP
 local development only, set `IDENTITY_COOKIE_SECURE=false`; production and HTTPS deployments
-must keep it `true`. Identity does not auto-allow localhost origins.
+must keep it `true`. Identity does not auto-allow localhost origins. The Panel de Dirección
+(ADR-0013) is another exact origin in the same comma-separated list; for local work add
+`http://localhost:<panel-port>` explicitly.
 
 The frontend keeps the access token in memory and never uses localStorage, sessionStorage,
 IndexedDB, or a JavaScript-readable persistent cookie. Login, refresh, logout, and logout-all
