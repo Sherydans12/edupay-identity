@@ -19,6 +19,17 @@ import type {
   VerifyTenantMembershipDto,
 } from './internal-academic.dto.js';
 
+/**
+ * Roles that make a membership eligible for exact DIE personnel resolution. This is an explicit
+ * allowlist: DIRECTIVO (read-only executive role, ADR-0013) is deliberately absent, so a
+ * DIRECTIVO-only membership is indistinguishable from an unknown user.
+ */
+const DIE_ELIGIBLE_ROLES: ReadonlySet<RoleCode> = new Set<RoleCode>([
+  RoleCode.STAFF,
+  RoleCode.TEACHER,
+  RoleCode.TENANT_ADMIN,
+]);
+
 type LinkableMembershipStatus = typeof MembershipStatus.ACTIVE | typeof MembershipStatus.PENDING_ACTIVATION;
 
 interface RevalidatedActor {
@@ -273,9 +284,7 @@ export class InternalAcademicService {
     });
     const target = identifier?.user.memberships[0];
     const roles = target?.roles.map(({ role }) => role.code).sort() ?? [];
-    const eligibleRole = roles.some((role) =>
-      role === RoleCode.STAFF || role === RoleCode.TEACHER || role === RoleCode.TENANT_ADMIN,
-    );
+    const eligibleRole = roles.some((role) => DIE_ELIGIBLE_ROLES.has(role));
     const excludedRole = roles.some((role) => role === RoleCode.STUDENT || role === RoleCode.GUARDIAN);
     const verified =
       identifier != null &&

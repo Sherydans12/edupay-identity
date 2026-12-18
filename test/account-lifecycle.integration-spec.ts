@@ -108,7 +108,8 @@ describeWithDatabase('account lifecycle (PostgreSQL integration)', () => {
     tenantA = { id: randomUUID(), handle: `lifecycle-a-${randomUUID().slice(0, 8)}` };
     tenantB = { id: randomUUID(), handle: `lifecycle-b-${randomUUID().slice(0, 8)}` };
     await prisma.tenantRealm.createMany({ data: [tenantA, tenantB] });
-    for (const code of [RoleCode.TENANT_ADMIN, RoleCode.STUDENT, RoleCode.TEACHER, RoleCode.STAFF]) {
+    // DIRECTIVO is deliberately not pre-seeded: its role row must be created on demand (ensureTenantRole).
+    for (const code of [RoleCode.TENANT_ADMIN, RoleCode.STUDENT, RoleCode.TEACHER, RoleCode.STAFF, RoleCode.GUARDIAN]) {
       await prisma.role.create({ data: { id: randomUUID(), code, scope: RoleScope.TENANT } });
     }
     adminPassword = 'admin-lifecycle-password';
@@ -518,10 +519,251 @@ describeWithDatabase('account lifecycle (PostgreSQL integration)', () => {
       .expect(200);
     expect(login.body.activeMembership.roles).toEqual([RoleCode.STAFF]);
   });
+
+  describe('DIRECTIVO role (ADR-0013)', () => {
+    const memberPassword = 'directivo-synthetic-password';
+
+    it('lets TENANT_ADMIN provision DIRECTIVO on demand, activate it by invitation or code, and log in with only that role', async () => {
+      expect(await prisma.role.count({ where: { code: RoleCode.DIRECTIVO } })).toBe(0);
+      const admin = await loginAdmin(tenantA);
+      const provisioned = await provision(admin, tenantA, 'director.invitado', 'director@example.test', RoleCode.DIRECTIVO);
+      expect(provisioned).toMatchObject({ userId: expect.any(String), membershipId: expect.any(String) });
+      expect(await prisma.role.findUniqueOrThrow({ where: { code: RoleCode.DIRECTIVO } })).toMatchObject({
+        scope: RoleScope.TENANT,
+      });
+      expect(await prisma.authAuditEvent.count({ where: { eventType: 'MEMBERSHIP_CREATED', tenantRealmId: tenantA.id } })).toBeGreaterThan(0);
+      expect(await prisma.outboxEvent.count({ where: { eventType: 'identity.membership.created.v1' } })).toBeGreaterThan(0);
+
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantA.id}/memberships/${provisioned.membershipId}/invite`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(201);
+      await emailOutbox.deliverPending();
+      const invitationToken = new URL(fakeEmail.messages.at(-1)!.message.text.match(/https:\/\/[^\s]+/)![0]).searchParams.get('token')!;
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/invitations/accept')
+        .send({ invitationToken, password: memberPassword })
+        .expect(200);
+      const login = await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ tenantHandle: tenantA.handle, identifier: 'director.invitado', password: memberPassword })
+        .expect(200);
+      expect(login.body.activeMembership).toMatchObject({ tenantId: tenantA.id, roles: [RoleCode.DIRECTIVO] });
+      const claims = JSON.parse(Buffer.from(login.body.accessToken.split('.')[1], 'base64url').toString('utf8'));
+      expect(claims).toMatchObject({ tenant_id: tenantA.id, roles: [RoleCode.DIRECTIVO] });
+
+      const noEmail = await provision(admin, tenantA, 'director.sin.correo', undefined, RoleCode.DIRECTIVO);
+      const challenge = await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantA.id}/memberships/${noEmail.membershipId}/activation-challenge`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(201);
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/activations/complete')
+        .send({ activationCode: challenge.body.activationCode, institutionalUsername: 'director.sin.correo', password: memberPassword })
+        .expect(200);
+      const second = await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ tenantHandle: tenantA.handle, identifier: 'director.sin.correo', password: memberPassword })
+        .expect(200);
+      expect(second.body.activeMembership.roles).toEqual([RoleCode.DIRECTIVO]);
+    });
+
+    it.each([
+      RoleCode.TEACHER,
+      RoleCode.STAFF,
+      RoleCode.DIRECTIVO,
+      RoleCode.STUDENT,
+      RoleCode.GUARDIAN,
+    ])('rejects every DIRECTIVO management action when the actor is only %s', async (actorRole) => {
+      const admin = await loginAdmin(tenantA);
+      const target = await provision(admin, tenantA, 'director.objetivo', undefined, RoleCode.DIRECTIVO);
+      await createActiveMember(prisma, tenantA, 'actor.sin.permiso', memberPassword, [actorRole]);
+      const actor = await loginMember(tenantA, 'actor.sin.permiso', memberPassword);
+      expect(actor.activeMembership.roles).toEqual([actorRole]);
+      const counts = async () => [
+        await prisma.tenantMembership.count(),
+        await prisma.membershipRole.count(),
+        await prisma.invitation.count(),
+        await prisma.activationChallenge.count(),
+      ];
+      const before = await counts();
+      const base = `/api/v1/tenants/${tenantA.id}/memberships`;
+      const as = (response: request.Test) => response.set('Authorization', `Bearer ${actor.accessToken}`);
+
+      await as(request(app.getHttpServer()).post(base)).send({ institutionalUsername: 'nuevo.directivo', roles: [RoleCode.DIRECTIVO] }).expect(403);
+      await as(request(app.getHttpServer()).patch(`${base}/${target.membershipId}`)).send({ roles: [RoleCode.STUDENT] }).expect(403);
+      await as(request(app.getHttpServer()).patch(`${base}/${target.membershipId}`)).send({ roles: [RoleCode.DIRECTIVO] }).expect(403);
+      await as(request(app.getHttpServer()).post(`${base}/${target.membershipId}/revoke`)).expect(403);
+      await as(request(app.getHttpServer()).post(`${base}/${target.membershipId}/invite`)).expect(403);
+      await as(request(app.getHttpServer()).post(`${base}/${target.membershipId}/activation-challenge`)).expect(403);
+
+      expect(await counts()).toEqual(before);
+      expect(await prisma.tenantMembership.findUniqueOrThrow({ where: { id: target.membershipId } })).toMatchObject({
+        status: MembershipStatus.PENDING_ACTIVATION,
+      });
+      const targetRoles = await prisma.membershipRole.findMany({ where: { membershipId: target.membershipId }, include: { role: true } });
+      expect(targetRoles.map(({ role }) => role.code)).toEqual([RoleCode.DIRECTIVO]);
+    });
+
+    it('rejects self-escalation by a DIRECTIVO and any TENANT_ADMIN assignment, leaving roles and session intact', async () => {
+      await createActiveMember(prisma, tenantA, 'director.activo', memberPassword, [RoleCode.DIRECTIVO]);
+      const director = await loginMember(tenantA, 'director.activo', memberPassword);
+      const membershipId = director.activeMembership.membershipId as string;
+      const base = `/api/v1/tenants/${tenantA.id}/memberships/${membershipId}`;
+
+      for (const roles of [
+        [RoleCode.TENANT_ADMIN],
+        [RoleCode.DIRECTIVO, RoleCode.TENANT_ADMIN],
+        [RoleCode.SYSTEM_ADMIN],
+        [RoleCode.STAFF],
+      ]) {
+        await request(app.getHttpServer())
+          .patch(base)
+          .set('Authorization', `Bearer ${director.accessToken}`)
+          .send({ roles })
+          .expect(403);
+      }
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantA.id}/memberships`)
+        .set('Authorization', `Bearer ${director.accessToken}`)
+        .send({ institutionalUsername: 'segundo.admin', roles: [RoleCode.TENANT_ADMIN] })
+        .expect(403);
+
+      // Not even a TENANT_ADMIN can hand out TENANT_ADMIN or a duplicated/unmanaged role set.
+      const admin = await loginAdmin(tenantA);
+      for (const roles of [[RoleCode.TENANT_ADMIN], [RoleCode.DIRECTIVO, RoleCode.DIRECTIVO], [RoleCode.SYSTEM_ADMIN]]) {
+        await request(app.getHttpServer())
+          .patch(`/api/v1/tenants/${tenantA.id}/memberships/${membershipId}`)
+          .set('Authorization', `Bearer ${admin.accessToken}`)
+          .send({ roles })
+          .expect(403);
+      }
+
+      const stored = await prisma.membershipRole.findMany({ where: { membershipId }, include: { role: true } });
+      expect(stored.map(({ role }) => role.code)).toEqual([RoleCode.DIRECTIVO]);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${director.accessToken}`).expect(200);
+    });
+
+    it('revokes DIRECTIVO sessions and refresh tokens on role change and on membership revocation', async () => {
+      const admin = await loginAdmin(tenantA);
+      const roleChanged = await createActiveMember(prisma, tenantA, 'director.cambio', memberPassword, [RoleCode.DIRECTIVO]);
+      const first = await loginMember(tenantA, 'director.cambio', memberPassword);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${first.accessToken}`).expect(200);
+
+      await request(app.getHttpServer())
+        .patch(`/api/v1/tenants/${tenantA.id}/memberships/${roleChanged.membershipId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ roles: [RoleCode.TEACHER] })
+        .expect(200);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${first.accessToken}`).expect(401);
+      await request(app.getHttpServer()).post('/api/v1/auth/refresh').send({ refreshToken: first.refreshToken }).expect(401);
+
+      // Back to DIRECTIVO, then revoke the whole membership.
+      await request(app.getHttpServer())
+        .patch(`/api/v1/tenants/${tenantA.id}/memberships/${roleChanged.membershipId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ roles: [RoleCode.DIRECTIVO] })
+        .expect(200);
+      const second = await loginMember(tenantA, 'director.cambio', memberPassword);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${second.accessToken}`).expect(200);
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantA.id}/memberships/${roleChanged.membershipId}/revoke`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .expect(201);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${second.accessToken}`).expect(401);
+      await request(app.getHttpServer()).post('/api/v1/auth/refresh').send({ refreshToken: second.refreshToken }).expect(401);
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ tenantHandle: tenantA.handle, identifier: 'director.cambio', password: memberPassword })
+        .expect(401);
+      expect(await prisma.authAuditEvent.count({ where: { eventType: 'ROLE_CHANGED', tenantRealmId: tenantA.id } })).toBe(2);
+      expect(await prisma.authAuditEvent.count({ where: { eventType: 'MEMBERSHIP_REVOKED', tenantRealmId: tenantA.id } })).toBe(1);
+    });
+
+    it('keeps DIRECTIVO isolated to its own tenant', async () => {
+      const adminA = await loginAdmin(tenantA);
+      const inA = await provision(adminA, tenantA, 'mismo.nombre', undefined, RoleCode.DIRECTIVO);
+      await createActiveMember(prisma, tenantA, 'director.a', memberPassword, [RoleCode.DIRECTIVO]);
+      const directorA = await loginMember(tenantA, 'director.a', memberPassword);
+      const adminB = await loginAdmin(tenantB);
+      const inB = await provision(adminB, tenantB, 'mismo.nombre', undefined, RoleCode.DIRECTIVO);
+      expect(inB.membershipId).not.toBe(inA.membershipId);
+
+      // TENANT_ADMIN of one tenant cannot manage the other tenant's DIRECTIVO.
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantB.id}/memberships/${inB.membershipId}/revoke`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(404);
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantA.id}/memberships/${inB.membershipId}/revoke`)
+        .set('Authorization', `Bearer ${adminA.accessToken}`)
+        .expect(404);
+      expect(await prisma.tenantMembership.findUniqueOrThrow({ where: { id: inB.membershipId } })).toMatchObject({
+        status: MembershipStatus.PENDING_ACTIVATION,
+      });
+
+      // A DIRECTIVO token is bound to its tenant and cannot reach the other tenant's resources or contexts.
+      const me = await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${directorA.accessToken}`).expect(200);
+      expect(JSON.stringify(me.body)).not.toContain(tenantB.id);
+      await request(app.getHttpServer())
+        .post(`/api/v1/tenants/${tenantB.id}/memberships`)
+        .set('Authorization', `Bearer ${directorA.accessToken}`)
+        .send({ institutionalUsername: 'intruso', roles: [RoleCode.DIRECTIVO] })
+        .expect(404);
+      const switched = await request(app.getHttpServer())
+        .post('/api/v1/auth/sessions/current-context')
+        .set('Authorization', `Bearer ${directorA.accessToken}`)
+        .send({ membershipId: inB.membershipId });
+      expect([403, 404]).toContain(switched.status);
+      await request(app.getHttpServer()).get('/api/v1/auth/me').set('Authorization', `Bearer ${directorA.accessToken}`).expect(200);
+    });
+  });
 });
 
 async function loginAdmin(tenant: { id: string; handle: string }): Promise<{ accessToken: string; sessionId: string }> {
   const response = await request(lifecycleApp.getHttpServer()).post('/api/v1/auth/login').send({ tenantHandle: tenant.handle, identifier: 'lifecycle.admin', password: lifecycleAdminPassword });
+  expect(response.status).toBe(200);
+  return response.body;
+}
+
+async function createActiveMember(
+  prisma: PrismaClient,
+  tenant: { id: string },
+  username: string,
+  password: string,
+  roles: RoleCode[],
+): Promise<{ userId: string; membershipId: string }> {
+  const user = await prisma.identityUser.create({ data: {} });
+  await prisma.passwordCredential.create({
+    data: {
+      userId: user.id,
+      passwordHash: await hash(password, { type: argon2id, memoryCost: 8192, timeCost: 2, parallelism: 1, hashLength: 32 }),
+      passwordSetAt: new Date(),
+    },
+  });
+  await prisma.loginIdentifier.create({
+    data: { userId: user.id, tenantRealmId: tenant.id, kind: LoginIdentifierKind.USERNAME, normalizedValue: username },
+  });
+  const membership = await prisma.tenantMembership.create({
+    data: { userId: user.id, tenantRealmId: tenant.id, status: MembershipStatus.ACTIVE, activatedAt: new Date() },
+  });
+  for (const code of roles) {
+    const role =
+      (await prisma.role.findUnique({ where: { code } })) ??
+      (await prisma.role.create({ data: { id: randomUUID(), code, scope: RoleScope.TENANT } }));
+    await prisma.membershipRole.create({ data: { membershipId: membership.id, roleId: role.id } });
+  }
+  return { userId: user.id, membershipId: membership.id };
+}
+
+async function loginMember(
+  tenant: { handle: string },
+  username: string,
+  password: string,
+): Promise<{ accessToken: string; refreshToken: string; activeMembership: Record<string, unknown> & { membershipId: string } }> {
+  const response = await request(lifecycleApp.getHttpServer())
+    .post('/api/v1/auth/login')
+    .send({ tenantHandle: tenant.handle, identifier: username, password });
   expect(response.status).toBe(200);
   return response.body;
 }

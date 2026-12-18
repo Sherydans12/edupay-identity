@@ -393,6 +393,50 @@ describeWithDatabase('restricted Academic integration (PostgreSQL)', () => {
     ).toBe(1);
   });
 
+  it('keeps DIRECTIVO out of exact DIE personnel resolution without making it distinguishable', async () => {
+    const directivoRole = await prisma.role.create({ data: { code: RoleCode.DIRECTIVO, scope: RoleScope.TENANT } });
+    const teacherRole = await prisma.role.findUniqueOrThrow({ where: { code: RoleCode.TEACHER } });
+    const addMember = async (tenantId: string, username: string, roleIds: string[]) => {
+      const user = await prisma.identityUser.create({ data: {} });
+      const membership = await prisma.tenantMembership.create({
+        data: { userId: user.id, tenantRealmId: tenantId, status: MembershipStatus.ACTIVE },
+      });
+      await prisma.membershipRole.createMany({ data: roleIds.map((roleId) => ({ membershipId: membership.id, roleId })) });
+      await prisma.loginIdentifier.create({
+        data: { userId: user.id, tenantRealmId: tenantId, kind: 'USERNAME', normalizedValue: username },
+      });
+      return { userId: user.id, membershipId: membership.id };
+    };
+    await addMember(fixture.tenantAId, 'director.colegio', [directivoRole.id]);
+    await addMember(fixture.tenantBId, 'director.otro.colegio', [directivoRole.id]);
+    const mixed = await addMember(fixture.tenantAId, 'director.docente', [directivoRole.id, teacherRole.id]);
+
+    const responses = await Promise.all([
+      resolvePersonnelWithActor(actorBody(), 'director.colegio').expect(404),
+      resolvePersonnelWithActor(actorBody(), 'director.otro.colegio').expect(404),
+      resolvePersonnelWithActor(actorBody(), 'missing.staff').expect(404),
+      resolvePersonnelWithActor(actorBody(), 'active.student').expect(404),
+    ]);
+    expect(new Set(responses.map((response) => JSON.stringify(stripRequestId(response.body)))).size).toBe(1);
+    expect(JSON.stringify(responses[0]!.body)).not.toContain('DIRECTIVO');
+    const audits = await prisma.authAuditEvent.findMany({
+      where: { eventType: 'INTERNAL_ELIGIBLE_PERSONNEL_RESOLVE_DENIED' },
+    });
+    expect(audits.length).toBeGreaterThanOrEqual(4);
+    expect(JSON.stringify(audits)).not.toContain('director.colegio');
+
+    // DIRECTIVO adds no eligibility: a membership is resolvable only through an explicitly allowed role.
+    const withTeacher = await resolvePersonnelWithActor(actorBody(), 'director.docente').expect(200);
+    expect(withTeacher.body).toMatchObject({
+      identityUserId: mixed.userId,
+      roles: [RoleCode.DIRECTIVO, RoleCode.TEACHER],
+    });
+    await prisma.membershipRole.delete({
+      where: { membershipId_roleId: { membershipId: mixed.membershipId, roleId: teacherRole.id } },
+    });
+    await resolvePersonnelWithActor(actorBody(), 'director.docente').expect(404);
+  });
+
   it('reflects role, username and membership revocation changes without transferring identity', async () => {
     const first = await resolvePersonnelWithActor(actorBody(), 'specialist.staff').expect(200);
     expect(first.body.identityUserId).toBe(fixture.activeStaffUserId);
