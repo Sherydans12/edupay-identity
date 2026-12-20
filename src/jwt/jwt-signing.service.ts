@@ -30,6 +30,10 @@ export class JwtSigningService {
     const privateKey = await importPKCS8(pem, algorithm);
     const now = Math.floor(Date.now() / 1000);
     const ttl = this.config.getOrThrow('JWT_ACCESS_TTL_SECONDS');
+    // A single configured audience keeps the historical string `aud`; two or more are signed as
+    // an array (RFC 7519 section 4.1.3).
+    const audiences = this.config.getOrThrow('JWT_AUDIENCE');
+    const audience = audiences.length === 1 ? audiences[0]! : [...audiences];
     const contextClaims = input.tenantContext
       ? {
           tenant_id: input.tenantContext.tenantId,
@@ -51,7 +55,7 @@ export class JwtSigningService {
         typ: 'JWT',
       })
       .setIssuer(this.config.getOrThrow('JWT_ISSUER'))
-      .setAudience(this.config.getOrThrow('JWT_AUDIENCE'))
+      .setAudience(audience)
       .setSubject(input.userId)
       .setJti(input.jwtId)
       .setIssuedAt(now)

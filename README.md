@@ -52,6 +52,12 @@ Production private signing keys must be supplied through external managed key/se
 - `pnpm test`
 - `pnpm build`
 
+Migration evidence (ADR-0013) needs empty, disposable local PostgreSQL databases with exactly these
+names and no real data: `identity_fresh_migration_test` for `pnpm verify:fresh-migrations`, and
+`identity_idempotency_upgrade_test` for `pnpm verify:provisioning-upgrade` (production-like
+four-migration ledger, then upgrade; use `UPGRADE_BASELINE_MIGRATIONS=3` for the older ledger). Both
+scripts refuse any non-local or differently named database.
+
 Set `TEST_DATABASE_URL` to a disposable migrated PostgreSQL 15 database to activate the persistence integration suite. GitHub Actions provisions PostgreSQL 15 and runs that suite on every validation job.
 
 The API health endpoint is `GET /api/v1/identity/health`. OpenAPI is generated at `/api/docs`. Future user or administrator web interfaces must consume the versioned REST/OpenAPI boundary; no shared database or cookie trust with other EduPay applications is permitted. Browser clients keep access tokens in memory and use Identity’s HttpOnly refresh cookie with `credentials: 'include'`; they must not use localStorage for tokens.
@@ -77,3 +83,8 @@ values only in local ignored files or managed Coolify secrets.
 
 `IDENTITY_ACADEMICO_SERVICE_TOKEN*`, private signing material and Resend/outbox
 keys are server-side secrets. No `NEXT_PUBLIC_*` setting belongs in Identity.
+
+`JWT_AUDIENCE` is a comma-separated list; the first value is the primary audience and the only one
+Identity itself requires (one value keeps the string `aud`, two or more produce an array).
+`IDENTITY_TRUSTED_WEB_ORIGINS` also carries the exact origin of the Panel de Dirección. See
+[ADR-0013](docs/decisions/ADR-0013-directivo-role-and-multi-audience.md).

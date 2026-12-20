@@ -53,6 +53,35 @@ const trustedWebOriginsFromEnvironment = z.string().default('').transform((value
   return [...normalizedOrigins];
 });
 
+/**
+ * Parses JWT_AUDIENCE as a comma-separated list of audiences. The first value is the primary
+ * audience (the one Identity itself requires when verifying its own access tokens). Empty
+ * entries, wildcards, whitespace inside a value and duplicates are rejected.
+ */
+const jwtAudiencesFromEnvironment = z.string().transform((value, context): string[] => {
+  const audiences = value.split(',').map((audience) => audience.trim());
+  const seen = new Set<string>();
+  let valid = audiences.length > 0;
+
+  for (const audience of audiences) {
+    if (audience === '' || audience.includes('*') || /\s/.test(audience) || seen.has(audience)) {
+      valid = false;
+      break;
+    }
+    seen.add(audience);
+  }
+
+  if (!valid) {
+    context.addIssue({
+      code: 'custom',
+      message: 'must be a comma-separated list of unique, non-empty audiences without wildcards',
+    });
+    return z.NEVER;
+  }
+
+  return audiences;
+});
+
 export const environmentSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']),
@@ -65,7 +94,7 @@ export const environmentSchema = z
         'DATABASE_URL must use the PostgreSQL protocol',
       ),
     JWT_ISSUER: z.url(),
-    JWT_AUDIENCE: z.string().min(1),
+    JWT_AUDIENCE: jwtAudiencesFromEnvironment,
     JWT_ACCESS_TTL_SECONDS: integerFromEnvironment.max(600),
     JWT_ALGORITHM: z.enum(['RS256', 'ES256', 'EdDSA']),
     JWT_KEY_ID: z.string().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/),

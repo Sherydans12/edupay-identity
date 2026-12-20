@@ -30,6 +30,36 @@ describe('environment validation', () => {
     });
   });
 
+  it('keeps a single JWT audience as a one-element list with that audience as primary', () => {
+    expect(validateEnvironment(validEnvironment).JWT_AUDIENCE).toEqual(['edupay-academico-api']);
+  });
+
+  it('parses a comma-separated JWT audience list, trimming values and keeping the first as primary', () => {
+    expect(
+      validateEnvironment({
+        ...validEnvironment,
+        JWT_AUDIENCE: ' edupay-academico-api , edupay-bl-executive-api ',
+      }).JWT_AUDIENCE,
+    ).toEqual(['edupay-academico-api', 'edupay-bl-executive-api']);
+  });
+
+  it.each([
+    ['empty value', ''],
+    ['blank value', '   '],
+    ['empty entry', 'edupay-academico-api,,edupay-bl-executive-api'],
+    ['trailing comma', 'edupay-academico-api,'],
+    ['leading comma', ',edupay-academico-api'],
+    ['wildcard', '*'],
+    ['wildcard entry', 'edupay-academico-api,edupay-*'],
+    ['duplicate', 'edupay-academico-api,edupay-academico-api'],
+    ['duplicate after trimming', 'edupay-academico-api, edupay-academico-api '],
+    ['whitespace inside a value', 'edupay academico api'],
+  ])('rejects an invalid JWT audience list: %s', (_label, audience) => {
+    expect(() => validateEnvironment({ ...validEnvironment, JWT_AUDIENCE: audience })).toThrow(
+      'Invalid environment configuration: JWT_AUDIENCE',
+    );
+  });
+
   it('rejects access-token lifetimes beyond the accepted ten-minute ceiling', () => {
     expect(() =>
       validateEnvironment({ ...validEnvironment, JWT_ACCESS_TTL_SECONDS: '601' }),

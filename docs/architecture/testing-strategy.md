@@ -54,6 +54,14 @@ Verify the OpenAPI/JWKS/session contracts consumed by EduPay Académico:
 
 No provider contract test should require production Resend credentials.
 
+ADR-0013 additions (all with synthetic data and disposable PostgreSQL):
+
+- `src/jwt/jwt.spec.ts`, `src/config/environment.spec.ts`: `aud` as string with one audience and as an ordered array with several; rejection of empty, wildcard, duplicate and whitespace entries; verification requires the primary audience.
+- `test/directivo-multi-audience.integration-spec.ts`: DIRECTIVO token over the published JWKS, secondary-only token rejected, `scripts/verify-academico-jwks-contract.mjs` against a multi-audience token, Panel de Dirección origin/cookie and hostile origins, refresh rejected after role change or membership revocation, cross-tenant containment.
+- `test/account-lifecycle.integration-spec.ts` (`DIRECTIVO role`): provisioning only by `TENANT_ADMIN`, rejection by every other actor role, no self-escalation, session revocation, tenant isolation.
+- `test/internal-academic.integration-spec.ts`: DIRECTIVO excluded from exact DIE personnel resolution without becoming distinguishable.
+- `pnpm verify:fresh-migrations` and `pnpm verify:provisioning-upgrade` (see README): fresh install, idempotent re-deploy, upgrade preserving every historical checksum.
+
 ### API and end-to-end scenarios
 
 At minimum, exercise:

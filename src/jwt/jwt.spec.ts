@@ -36,10 +36,15 @@ describe('JWT and JWKS foundation', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  function createConfig(): ConfigService<Environment, true> {
+  const primaryAudience = 'edupay-academico-api';
+  const secondaryAudience = 'edupay-bl-executive-api';
+  const sessionId = '00000000-0000-4000-8000-000000000002';
+  const userId = '00000000-0000-4000-8000-000000000001';
+
+  function createConfig(audiences: string[] = [primaryAudience]): ConfigService<Environment, true> {
     return new ConfigService<Environment, true>({
       JWT_ISSUER: 'https://identity.test.edupay.example',
-      JWT_AUDIENCE: 'edupay-academico-api',
+      JWT_AUDIENCE: audiences,
       JWT_ACCESS_TTL_SECONDS: 600,
       JWT_ALGORITHM: 'RS256',
       JWT_KEY_ID: 'test-key-1',
@@ -156,5 +161,93 @@ describe('JWT and JWKS foundation', () => {
       .setExpirationTime(now - 100)
       .sign(privateKey);
     await expect(verifier.verifyAccessToken(expired)).rejects.toBeDefined();
+  });
+
+  async function signWithAudience(audience: string | string[]): Promise<string> {
+    const privateKey = await importPKCS8(await readFile(privateKeyPath, 'utf8'), 'RS256');
+    const now = Math.floor(Date.now() / 1_000);
+    return new SignJWT({ sid: sessionId, scope: [], amr: ['password'], auth_time: now })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1', typ: 'JWT' })
+      .setIssuer('https://identity.test.edupay.example')
+      .setAudience(audience)
+      .setSubject(userId)
+      .setJti('00000000-0000-4000-8000-000000000003')
+      .setIssuedAt(now)
+      .setNotBefore(now)
+      .setExpirationTime(now + 600)
+      .sign(privateKey);
+  }
+
+  const accessTokenInput = {
+    userId,
+    sessionId,
+    jwtId: '00000000-0000-4000-8000-000000000003',
+    scope: ['academic:use'],
+    authenticationMethods: ['password'],
+    authenticatedAt: Math.floor(Date.now() / 1_000),
+  };
+
+  describe('audiences (ADR-0013)', () => {
+    it('signs a single configured audience as the historical string `aud`', async () => {
+      const signed = await new JwtSigningService(createConfig()).signAccessToken(accessTokenInput);
+      const { payload } = await jwtVerify(signed, await importJWK(publicJwk, 'RS256'));
+
+      expect(payload.aud).toBe(primaryAudience);
+      expect(typeof payload.aud).toBe('string');
+    });
+
+    it('signs two or more configured audiences as an ordered `aud` array', async () => {
+      const signed = await new JwtSigningService(createConfig([primaryAudience, secondaryAudience])).signAccessToken({
+        ...accessTokenInput,
+        tenantContext: {
+          tenantId: '00000000-0000-4000-8000-000000000004',
+          membershipId: '00000000-0000-4000-8000-000000000005',
+          roles: ['DIRECTIVO'],
+        },
+      });
+      const key = await importJWK(publicJwk, 'RS256');
+      const { payload } = await jwtVerify(signed, key, { issuer: 'https://identity.test.edupay.example' });
+
+      expect(payload.aud).toEqual([primaryAudience, secondaryAudience]);
+      expect(payload).toMatchObject({ roles: ['DIRECTIVO'], tenant_id: '00000000-0000-4000-8000-000000000004' });
+      // Each consuming service validates its own audience independently.
+      await expect(jwtVerify(signed, key, { audience: primaryAudience })).resolves.toBeDefined();
+      await expect(jwtVerify(signed, key, { audience: secondaryAudience })).resolves.toBeDefined();
+      await expect(jwtVerify(signed, key, { audience: 'edupay-other-api' })).rejects.toBeDefined();
+    });
+
+    it('verifies tokens that include the primary audience, whatever the other audiences or order', async () => {
+      const config = createConfig([primaryAudience, secondaryAudience]);
+      const verifier = new JwtVerificationService(config, new JwksService(config));
+      const multi = await new JwtSigningService(config).signAccessToken(accessTokenInput);
+
+      await expect(verifier.verifyAccessToken(multi)).resolves.toMatchObject({ aud: [primaryAudience, secondaryAudience] });
+      await expect(verifier.verifyAccessToken(await signWithAudience(primaryAudience))).resolves.toBeDefined();
+      await expect(
+        verifier.verifyAccessToken(await signWithAudience([secondaryAudience, primaryAudience])),
+      ).resolves.toBeDefined();
+    });
+
+    it('rejects tokens that carry only a secondary or an unknown audience', async () => {
+      const config = createConfig([primaryAudience, secondaryAudience]);
+      const verifier = new JwtVerificationService(config, new JwksService(config));
+
+      await expect(verifier.verifyAccessToken(await signWithAudience(secondaryAudience))).rejects.toBeDefined();
+      await expect(verifier.verifyAccessToken(await signWithAudience([secondaryAudience]))).rejects.toBeDefined();
+      await expect(verifier.verifyAccessToken(await signWithAudience('edupay-other-api'))).rejects.toBeDefined();
+      await expect(
+        verifier.verifyAccessToken(await signWithAudience([secondaryAudience, 'edupay-other-api'])),
+      ).rejects.toBeDefined();
+    });
+
+    it('keeps accepting multi-audience tokens after a rollback to the single primary audience', async () => {
+      const multiConfig = createConfig([primaryAudience, secondaryAudience]);
+      const multi = await new JwtSigningService(multiConfig).signAccessToken(accessTokenInput);
+      const rolledBack = createConfig();
+
+      await expect(
+        new JwtVerificationService(rolledBack, new JwksService(rolledBack)).verifyAccessToken(multi),
+      ).resolves.toBeDefined();
+    });
   });
 });

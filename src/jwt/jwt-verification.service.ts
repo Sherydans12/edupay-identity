@@ -49,9 +49,11 @@ export class JwtVerificationService {
     const publicJwks = await this.jwks.getPublicJwks();
     const keySet = createLocalJWKSet(publicJwks);
     const algorithm = this.config.getOrThrow('JWT_ALGORITHM');
+    const primaryAudience = this.config.getOrThrow('JWT_AUDIENCE')[0]!;
     const { payload } = await jwtVerify(token, keySet, {
       issuer: this.config.getOrThrow('JWT_ISSUER'),
-      audience: this.config.getOrThrow('JWT_AUDIENCE'),
+      // Identity's own endpoints require the primary (first) configured audience.
+      audience: primaryAudience,
       algorithms: [algorithm],
       typ: 'JWT',
       requiredClaims: ['sub', 'sid', 'jti', 'iat', 'nbf', 'exp', 'scope', 'amr', 'auth_time'],

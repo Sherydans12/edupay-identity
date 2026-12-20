@@ -60,6 +60,7 @@ const MANAGED_ROLES = new Set<RoleCode>([
   RoleCode.STUDENT,
   RoleCode.TEACHER,
   RoleCode.STAFF,
+  RoleCode.DIRECTIVO,
 ]);
 const TOKEN_EXPIRED_MESSAGE = 'The requested credential is expired or no longer available.';
 const PROVISIONING_OPERATION = 'MEMBERSHIP_PROVISION';
